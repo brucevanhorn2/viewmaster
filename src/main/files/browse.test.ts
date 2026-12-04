@@ -66,7 +66,8 @@ describe('listFolderTree', () => {
     await expect(listFolderTree(nonexistent)).rejects.toThrow()
   })
 
-  it('skips an unreadable subdirectory instead of failing the whole listing', async () => {
+  // chmod can't revoke directory access on Windows.
+  it.skipIf(process.platform === 'win32')('skips an unreadable subdirectory instead of failing the whole listing', async () => {
     await write('readable.md', 'r')
     await mkdir(join(dir, 'locked'))
     await writeFile(join(dir, 'locked', 'secret.md'), 's')
@@ -119,7 +120,7 @@ describe('overlayStatus', () => {
 
     expect(overlayStatus('/r', ['b.txt', 'a.txt'], changed)).toEqual([
       { path: 'a.txt', absPath: '/r/a.txt', status: 'modified' },
-      { path: 'b.txt', absPath: '/r/b.txt', status: 'unchanged' }
+      { path: 'b.txt', absPath: join('/r', 'b.txt'), status: 'unchanged' }
     ])
   })
 
@@ -130,7 +131,7 @@ describe('overlayStatus', () => {
     const changed = [{ path: 'gone.txt', absPath: '/r/gone.txt', status: 'committed' as const }]
 
     expect(overlayStatus('/r', ['a.txt'], changed)).toEqual([
-      { path: 'a.txt', absPath: '/r/a.txt', status: 'unchanged' },
+      { path: 'a.txt', absPath: join('/r', 'a.txt'), status: 'unchanged' },
       { path: 'gone.txt', absPath: '/r/gone.txt', status: 'committed' }
     ])
   })

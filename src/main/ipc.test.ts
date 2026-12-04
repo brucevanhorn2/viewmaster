@@ -164,10 +164,12 @@ describe('openRepo generation race', () => {
     expect(watchers).toHaveLength(2)
     expect(recorders).toHaveLength(2)
 
-    const watcherA = watchers.find((w) => w.root === repoA.root)
-    const watcherB = watchers.find((w) => w.root === repoB.root)
-    const recorderA = recorders.find((r) => r.root === repoA.root)
-    const recorderB = recorders.find((r) => r.root === repoB.root)
+    // Match on the root openRepo resolved (git's toplevel), which can differ
+    // in form from the tmpdir path on Windows (8.3 names, forward slashes).
+    const watcherA = watchers.find((w) => w.root === stateA.root)
+    const watcherB = watchers.find((w) => w.root === stateB.root)
+    const recorderA = recorders.find((r) => r.root === stateA.root)
+    const recorderB = recorders.find((r) => r.root === stateB.root)
 
     // A lost the race: its watcher/recorder must be disposed, not leaked.
     expect(watcherA?.close).toHaveBeenCalledTimes(1)

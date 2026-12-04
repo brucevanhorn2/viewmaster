@@ -60,7 +60,8 @@ describe('runGit', () => {
     expect(err.message).toContain(missingCwd)
   })
 
-  it('rejects distinctly on a permission error, instead of blaming a missing folder', async () => {
+  // chmod can't revoke directory access on Windows.
+  it.skipIf(process.platform === 'win32')('rejects distinctly on a permission error, instead of blaming a missing folder', async () => {
     // A cwd that exists but can't be stat'd because an ancestor directory
     // isn't searchable (e.g. restrictive ACLs, a mount point that briefly
     // denies access) fails with EACCES, not ENOENT -- runGit must not

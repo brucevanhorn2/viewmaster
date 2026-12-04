@@ -116,7 +116,7 @@ describe('wider allow-list (python packages, go workspace modules)', () => {
       'python-packages',
       root
     )
-    expect(roots).toEqual([{ kind: 'python-packages', dir: realpathSync(outside) }])
+    expect(roots).toEqual([{ kind: 'python-packages', dir: realpathSync.native(outside) }])
   })
 
   it('findOnPath ignores the cwd and relative PATH entries, finds absolute entries', async () => {
@@ -154,7 +154,7 @@ describe('wider allow-list (python packages, go workspace modules)', () => {
     )
     const roots = await goWorkspaceRoots({ ...process.env, GOWORK: 'off', GOFLAGS: '' }, root)
     // [] when go is not installed; otherwise exactly the fork dir.
-    expect(roots).toEqual(hasGo ? [{ kind: 'go-workspace', dir: realpathSync(fork) }] : [])
+    expect(roots).toEqual(hasGo ? [{ kind: 'go-workspace', dir: realpathSync.native(fork) }] : [])
     expect(await goWorkspaceRoots({ PATH: '' }, root)).toEqual([])
   })
 })
