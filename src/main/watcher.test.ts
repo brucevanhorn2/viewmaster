@@ -4,30 +4,31 @@ import { tmpdir } from 'os'
 import { join } from 'path'
 import { shouldIgnore, watchRepo } from './watcher'
 
-const root = '/repo'
+const root = join('/', 'repo')
+const p = (rel: string): string => join(root, rel)
 
 describe('shouldIgnore', () => {
   it('ignores node_modules', () => {
-    expect(shouldIgnore(root, '/repo/node_modules/react/index.js')).toBe(true)
-    expect(shouldIgnore(root, '/repo/packages/app/node_modules/x.js')).toBe(true)
+    expect(shouldIgnore(root, p('node_modules/react/index.js'))).toBe(true)
+    expect(shouldIgnore(root, p('packages/app/node_modules/x.js'))).toBe(true)
   })
 
   it('watches regular project files', () => {
-    expect(shouldIgnore(root, '/repo/src/app.ts')).toBe(false)
-    expect(shouldIgnore(root, '/repo/README.md')).toBe(false)
+    expect(shouldIgnore(root, p('src/app.ts'))).toBe(false)
+    expect(shouldIgnore(root, p('README.md'))).toBe(false)
   })
 
   it('watches the git refs that signal commits/stages/branch switches', () => {
-    expect(shouldIgnore(root, '/repo/.git')).toBe(false)
-    expect(shouldIgnore(root, '/repo/.git/HEAD')).toBe(false)
-    expect(shouldIgnore(root, '/repo/.git/index')).toBe(false)
-    expect(shouldIgnore(root, '/repo/.git/refs/heads/main')).toBe(false)
+    expect(shouldIgnore(root, p('.git'))).toBe(false)
+    expect(shouldIgnore(root, p('.git/HEAD'))).toBe(false)
+    expect(shouldIgnore(root, p('.git/index'))).toBe(false)
+    expect(shouldIgnore(root, p('.git/refs/heads/main'))).toBe(false)
   })
 
   it('ignores noisy .git internals', () => {
-    expect(shouldIgnore(root, '/repo/.git/objects/ab/cdef123')).toBe(true)
-    expect(shouldIgnore(root, '/repo/.git/hooks/pre-commit.sample')).toBe(true)
-    expect(shouldIgnore(root, '/repo/.git/logs/HEAD')).toBe(true)
+    expect(shouldIgnore(root, p('.git/objects/ab/cdef123'))).toBe(true)
+    expect(shouldIgnore(root, p('.git/hooks/pre-commit.sample'))).toBe(true)
+    expect(shouldIgnore(root, p('.git/logs/HEAD'))).toBe(true)
   })
 })
 

@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest'
+import { join } from 'path'
 import { repoId, pathHash, historyPaths } from './paths'
 
 describe('history paths', () => {
@@ -17,10 +18,11 @@ describe('history paths', () => {
   it('lays out dirs under baseDir/history/<repoId>', () => {
     const p = historyPaths('/base', '/Users/x/repo')
     const id = repoId('/Users/x/repo')
-    expect(p.repoDir).toBe(`/base/history/${id}`)
-    expect(p.objectsDir).toBe(`/base/history/${id}/objects`)
-    expect(p.logsDir).toBe(`/base/history/${id}/logs`)
-    expect(p.stateFile).toBe(`/base/history/${id}/state.json`)
-    expect(p.logFile('src/app.ts')).toBe(`/base/history/${id}/logs/${pathHash('src/app.ts')}.jsonl`)
+    const repoDir = join('/base', 'history', id)
+    expect(p.repoDir).toBe(repoDir)
+    expect(p.objectsDir).toBe(join(repoDir, 'objects'))
+    expect(p.logsDir).toBe(join(repoDir, 'logs'))
+    expect(p.stateFile).toBe(join(repoDir, 'state.json'))
+    expect(p.logFile('src/app.ts')).toBe(join(repoDir, 'logs', `${pathHash('src/app.ts')}.jsonl`))
   })
 })
