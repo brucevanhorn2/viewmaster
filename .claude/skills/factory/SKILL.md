@@ -10,8 +10,8 @@ Dispatcher for the pipeline described in
 if anything here is ambiguous; it explains *why*, this file is *exactly what
 to run*.
 
-Run every command below from the repo root
-(`/home/bruce/Projects/viewmaster`) unless a worktree path is given
+Run every command below from the repo root (the main checkout's top level,
+`git rev-parse --show-toplevel`) unless a worktree path is given
 explicitly. The driver is `.claude/skills/factory/driver.mjs`, always
 invoked as `node .claude/skills/factory/driver.mjs <command> [args]`.
 
