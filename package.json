@@ -3,7 +3,7 @@
   "productName": "Second Look",
   "version": "0.7.0",
   "description": "Read-only desktop viewer for markdown, images, PDFs, and branch diffs",
-  "homepage": "https://github.com/brucevanhorn2/viewmaster",
+  "homepage": "https://github.com/brucevanhorn2/second-look",
   "main": "./out/main/index.js",
   "author": "Bruce Van Horn",
   "license": "MIT",

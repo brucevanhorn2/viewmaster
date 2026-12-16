@@ -145,7 +145,7 @@ Tools must be installed.
 ## Roadmap
 
 - Configurable baseline (compare against an arbitrary branch or ref)
-  ([#13](https://github.com/brucevanhorn2/viewmaster/issues/13)).
+  ([#13](https://github.com/brucevanhorn2/second-look/issues/13)).
 
 ## Status
 
