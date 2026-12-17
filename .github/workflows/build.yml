@@ -71,7 +71,47 @@ jobs:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-        run: npm run dist:mac -- --publish never
+        shell: bash
+        run: |
+          set -euo pipefail
+          # A missing secret must never produce an unsigned DMG on a Release.
+          for v in CSC_LINK CSC_KEY_PASSWORD APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID; do
+            if [ -z "${!v:-}" ]; then
+              echo "::error::$v is empty"
+              exit 1
+            fi
+          done
+          npm run dist:mac -- -c.forceCodeSigning=true --publish never
+
+      # electron-builder notarizes and staples only the .app, never the DMG.
+      # Notarize and staple the DMG itself so `stapler validate` passes offline.
+      - name: Notarize and staple DMG
+        if: matrix.name == 'macOS' && startsWith(github.ref, 'refs/tags/v')
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          dmgs=(release/*.dmg)
+          if [ "${#dmgs[@]}" -ne 1 ]; then
+            echo "::error::expected exactly one release/*.dmg, found ${#dmgs[@]}"
+            exit 1
+          fi
+          dmg="${dmgs[0]}"
+          # notarytool can exit 0 even when the status is Invalid; check it.
+          out=$(xcrun notarytool submit "$dmg" --apple-id "$APPLE_ID" \
+            --password "$APPLE_APP_SPECIFIC_PASSWORD" --team-id "$APPLE_TEAM_ID" --wait 2>&1) \
+            || { echo "$out"; exit 1; }
+          echo "$out"
+          if ! grep -Eq 'status: Accepted' <<<"$out"; then
+            echo "::error::DMG notarization was not Accepted"
+            exit 1
+          fi
+          xcrun stapler staple "$dmg"
+          xcrun stapler validate "$dmg"
 
       - name: Build macOS (unsigned)
         if: matrix.name == 'macOS' && !startsWith(github.ref, 'refs/tags/v')
@@ -153,6 +193,7 @@ jobs:
           hdiutil attach -nobrowse -readonly -mountpoint "$mnt" "$dmg"
           trap 'hdiutil detach "$mnt" -force || true' EXIT
           app="$mnt/Second Look.app"
+          xcrun stapler validate "$app"
           codesign --verify --deep --strict --verbose=2 "$app"
           # spctl reports on stderr.
           out=$(spctl -a -vv -t exec "$app" 2>&1) || { echo "$out"; exit 1; }
@@ -240,6 +281,10 @@ jobs:
           out=$(spctl -a -vv -t exec "/Applications/Second Look.app" 2>&1) || { echo "$out"; exit 1; }
           echo "$out"
           grep -q 'Notarized Developer ID' <<<"$out"
+          # brew quarantines the app; the first `open` would show a consent
+          # dialog nobody can click on a headless runner. spctl above is the
+          # Gatekeeper proof, so clear the flag before launching.
+          xattr -dr com.apple.quarantine "/Applications/Second Look.app"
 
       - name: Launch
         run: |
@@ -247,10 +292,11 @@ jobs:
           open -a "Second Look"
           sleep 10
           pgrep -f "Second Look.app/Contents/MacOS"
-          osascript -e 'quit app "Second Look"' || true
-          sleep 3
+          # Not osascript: it can stall on an Apple Events consent prompt.
+          pkill -TERM -f "Second Look.app/Contents/MacOS" || true
+          sleep 5
           if pgrep -f "Second Look.app/Contents/MacOS" >/dev/null; then
-            pkill -f "Second Look.app/Contents/MacOS" || true
+            pkill -KILL -f "Second Look.app/Contents/MacOS" || true
           fi
 
       - name: Uninstall

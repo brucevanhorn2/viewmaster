@@ -133,6 +133,11 @@ Releases are cut from `master`. Either use the button:
 
 or tag by hand: `npm version <bump> && git push --follow-tags`.
 
+The button pushes the bump commit and the tag, then dispatches the Build
+workflow at the tag (pushes made with `GITHUB_TOKEN` do not trigger workflows).
+If the tag was pushed but the build did not start, run **Actions → Build → Run
+workflow** and pick the tag.
+
 Pushing a `v*` tag makes CI (`build.yml`):
 
 1. Fails early if the tag does not match the `package.json` version.

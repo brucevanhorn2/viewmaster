@@ -71,9 +71,10 @@ jobs:
         run: |
           set -euo pipefail
           if [ "$BUMPED" = "true" ]; then
-            git push origin HEAD:master
+            git push --atomic origin HEAD:master "refs/tags/$TAG"
+          else
+            git push origin "refs/tags/$TAG"
           fi
-          git push origin "refs/tags/$TAG"
           # Pushes made with GITHUB_TOKEN do not trigger other workflows, but
           # workflow_dispatch is the exception. Dispatching at the tag makes
           # github.ref the tag, so the `release` environment policy (v* tags
