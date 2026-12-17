@@ -14,6 +14,9 @@ jobs:
   build:
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
+    # Only the macOS tag build gets the `release` environment, which holds the
+    # signing secrets and only admits v* tags. Every other run has none.
+    environment: ${{ matrix.name == 'macOS' && startsWith(github.ref, 'refs/tags/v') && 'release' || '' }}
     strategy:
       fail-fast: false
       matrix:
@@ -24,6 +27,9 @@ jobs:
           - name: Linux
             os: ubuntu-latest
             script: dist:linux
+          - name: macOS
+            os: macos-latest
+            script: dist:mac
     steps:
       - uses: actions/checkout@v4
 
@@ -34,11 +40,84 @@ jobs:
 
       - run: npm ci
 
+      - name: Check tag matches package.json version
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          TAG: ${{ github.ref_name }}
+        run: node scripts/release/version.mjs check "$TAG"
+
       - run: npm test
+
+      - name: Lint cask template
+        if: matrix.name == 'macOS'
+        run: |
+          mkdir -p "$RUNNER_TEMP/Casks"
+          node scripts/release/renderCask.mjs 0.0.0 "$(printf '%064d' 0)" > "$RUNNER_TEMP/Casks/second-look.rb"
+          brew style "$RUNNER_TEMP/Casks/second-look.rb"
 
       # `build` (run by dist:*) also typechecks. Never publish from CI here;
       # releases are attached by the job below.
-      - run: npm run ${{ matrix.script }} -- --publish never
+      - name: Build (${{ matrix.name }})
+        if: matrix.name != 'macOS'
+        run: npm run ${{ matrix.script }} -- --publish never
+
+      # Signed and notarized: macOS on v* tags only (secrets come from the
+      # `release` environment).
+      - name: Build macOS (signed, notarized)
+        if: matrix.name == 'macOS' && startsWith(github.ref, 'refs/tags/v')
+        env:
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # A missing secret must never produce an unsigned DMG on a Release.
+          for v in CSC_LINK CSC_KEY_PASSWORD APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID; do
+            if [ -z "${!v:-}" ]; then
+              echo "::error::$v is empty"
+              exit 1
+            fi
+          done
+          npm run dist:mac -- -c.forceCodeSigning=true --publish never
+
+      # electron-builder notarizes and staples only the .app, never the DMG.
+      # Notarize and staple the DMG itself so `stapler validate` passes offline.
+      - name: Notarize and staple DMG
+        if: matrix.name == 'macOS' && startsWith(github.ref, 'refs/tags/v')
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          dmgs=(release/*.dmg)
+          if [ "${#dmgs[@]}" -ne 1 ]; then
+            echo "::error::expected exactly one release/*.dmg, found ${#dmgs[@]}"
+            exit 1
+          fi
+          dmg="${dmgs[0]}"
+          # notarytool can exit 0 even when the status is Invalid; check it.
+          out=$(xcrun notarytool submit "$dmg" --apple-id "$APPLE_ID" \
+            --password "$APPLE_APP_SPECIFIC_PASSWORD" --team-id "$APPLE_TEAM_ID" --wait 2>&1) \
+            || { echo "$out"; exit 1; }
+          echo "$out"
+          if ! grep -Eq 'status: Accepted' <<<"$out"; then
+            echo "::error::DMG notarization was not Accepted"
+            exit 1
+          fi
+          xcrun stapler staple "$dmg"
+          xcrun stapler validate "$dmg"
+
+      - name: Build macOS (unsigned)
+        if: matrix.name == 'macOS' && !startsWith(github.ref, 'refs/tags/v')
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: false
+        run: npm run dist:mac -- -c.mac.identity=null -c.mac.notarize=false --publish never
 
       - uses: actions/upload-artifact@v4
         with:
@@ -48,6 +127,7 @@ jobs:
             release/*.exe
             release/*.AppImage
             release/*.deb
+            release/*.dmg
 
   release:
     name: Attach to GitHub Release
@@ -66,7 +146,158 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" dist/* \
-            --repo "$GITHUB_REPOSITORY" \
-            --title "$GITHUB_REF_NAME" \
-            --generate-notes
+          args=(--repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes)
+          # A tag containing `-` (e.g. v0.8.0-rc.1) is a prerelease.
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then
+            args+=(--prerelease)
+          fi
+          gh release create "$GITHUB_REF_NAME" dist/* "${args[@]}"
+
+  # Gates the tap write: a bad (unsigned/un-notarized) DMG must never reach
+  # the cask. Skipped for prereleases (tag contains `-`).
+  verify-dmg:
+    name: Verify notarized DMG
+    if: startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')
+    needs: release
+    runs-on: macos-latest
+    permissions:
+      contents: read
+    outputs:
+      sha256: ${{ steps.verify.outputs.sha256 }}
+    steps:
+      - name: Download DMG
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          VERSION="${GITHUB_REF_NAME#v}"
+          mkdir -p "$RUNNER_TEMP/dl"
+          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            -p "second-look-${VERSION}-universal.dmg" --dir "$RUNNER_TEMP/dl"
+          count=$(find "$RUNNER_TEMP/dl" -maxdepth 1 -name '*.dmg' | wc -l)
+          if [ "$count" -ne 1 ]; then
+            echo "expected exactly one .dmg, found $count" >&2
+            exit 1
+          fi
+
+      - name: Verify notarization and signature
+        id: verify
+        run: |
+          set -euo pipefail
+          dmg=$(find "$RUNNER_TEMP/dl" -maxdepth 1 -name '*.dmg')
+          # update-cask must hash the very same bytes.
+          echo "sha256=$(shasum -a 256 "$dmg" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          mnt="$RUNNER_TEMP/dmg"
+          mkdir -p "$mnt"
+          xcrun stapler validate "$dmg"
+          hdiutil attach -nobrowse -readonly -mountpoint "$mnt" "$dmg"
+          trap 'hdiutil detach "$mnt" -force || true' EXIT
+          app="$mnt/Second Look.app"
+          xcrun stapler validate "$app"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          # spctl reports on stderr.
+          out=$(spctl -a -vv -t exec "$app" 2>&1) || { echo "$out"; exit 1; }
+          echo "$out"
+          grep -q 'source=Notarized Developer ID' <<<"$out"
+
+  # Idempotent: re-running for a version already in the tap is a no-op.
+  update-cask:
+    name: Update Homebrew cask
+    if: startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')
+    needs: verify-dmg
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Download DMG
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          VERSION="${GITHUB_REF_NAME#v}"
+          mkdir -p "$RUNNER_TEMP/dl"
+          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            -p "second-look-${VERSION}-universal.dmg" --dir "$RUNNER_TEMP/dl"
+          count=$(find "$RUNNER_TEMP/dl" -maxdepth 1 -name '*.dmg' | wc -l)
+          if [ "$count" -ne 1 ]; then
+            echo "expected exactly one .dmg, found $count" >&2
+            exit 1
+          fi
+
+      - name: Write cask and push to tap
+        env:
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          VERIFIED_SHA: ${{ needs.verify-dmg.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          VERSION="${GITHUB_REF_NAME#v}"
+          dmg=$(find "$RUNNER_TEMP/dl" -maxdepth 1 -name '*.dmg')
+          SHA=$(sha256sum "$dmg" | cut -d' ' -f1)
+          if [ -z "$VERIFIED_SHA" ] || [ "$SHA" != "$VERIFIED_SHA" ]; then
+            echo "sha256 mismatch: verified DMG is '$VERIFIED_SHA', downloaded is '$SHA'" >&2
+            exit 1
+          fi
+          git clone --depth 1 "https://x-access-token:${HOMEBREW_TAP_TOKEN}@github.com/brucevanhorn2/homebrew-tap.git" "$RUNNER_TEMP/tap"
+          mkdir -p "$RUNNER_TEMP/tap/Casks"
+          node scripts/release/renderCask.mjs "$VERSION" "$SHA" > "$RUNNER_TEMP/tap/Casks/second-look.rb"
+          cd "$RUNNER_TEMP/tap"
+          if git ls-files --error-unmatch Casks/second-look.rb >/dev/null 2>&1 \
+            && git diff --quiet -- Casks/second-look.rb; then
+            echo "cask already up to date"
+            exit 0
+          fi
+          # Only this path is ever staged; the tap also holds other casks.
+          git add -- Casks/second-look.rb
+          git -c user.name="github-actions[bot]" \
+              -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+              commit -m "Brew cask update for second-look version ${GITHUB_REF_NAME}"
+          git push origin HEAD
+
+  # A failed smoke test does not roll back the tap (spec decision); it just
+  # fails the run so the owner can fix forward.
+  smoke-test:
+    name: Smoke-test Homebrew install
+    if: startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')
+    needs: update-cask
+    runs-on: macos-latest
+    steps:
+      - name: Tap and audit
+        run: |
+          set -euo pipefail
+          brew tap brucevanhorn2/tap
+          brew audit --cask --strict --online brucevanhorn2/tap/second-look
+
+      - name: Install
+        run: |
+          set -euo pipefail
+          brew install --cask brucevanhorn2/tap/second-look
+          out=$(spctl -a -vv -t exec "/Applications/Second Look.app" 2>&1) || { echo "$out"; exit 1; }
+          echo "$out"
+          grep -q 'Notarized Developer ID' <<<"$out"
+          # brew quarantines the app; the first `open` would show a consent
+          # dialog nobody can click on a headless runner. spctl above is the
+          # Gatekeeper proof, so clear the flag before launching.
+          xattr -dr com.apple.quarantine "/Applications/Second Look.app"
+
+      - name: Launch
+        run: |
+          set -euo pipefail
+          open -a "Second Look"
+          sleep 10
+          pgrep -f "Second Look.app/Contents/MacOS"
+          # Not osascript: it can stall on an Apple Events consent prompt.
+          pkill -TERM -f "Second Look.app/Contents/MacOS" || true
+          sleep 5
+          if pgrep -f "Second Look.app/Contents/MacOS" >/dev/null; then
+            pkill -KILL -f "Second Look.app/Contents/MacOS" || true
+          fi
+
+      - name: Uninstall
+        run: brew uninstall --zap --cask brucevanhorn2/tap/second-look

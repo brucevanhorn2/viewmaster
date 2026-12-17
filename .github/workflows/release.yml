@@ -1,0 +1,82 @@
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Version bump ("current" tags the version already in package.json)
+        type: choice
+        options: [patch, minor, major, current]
+        default: patch
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require master
+        env:
+          REF: ${{ github.ref }}
+        run: |
+          if [ "$REF" != "refs/heads/master" ]; then
+            echo "::error::Release must be run from master (got $REF)."
+            exit 1
+          fi
+
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Bump version and tag
+        id: tag
+        env:
+          BUMP: ${{ inputs.bump }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if [ "$BUMP" != "current" ]; then
+            # Creates the bump commit and the vX.Y.Z tag; fails if the tag exists.
+            npm version "$BUMP" -m "release: v%s"
+            echo "bumped=true" >> "$GITHUB_OUTPUT"
+          else
+            V="v$(node -p "require('./package.json').version")"
+            if git rev-parse -q --verify "refs/tags/$V" >/dev/null; then
+              echo "::error::Tag $V already exists."
+              exit 1
+            fi
+            git tag "$V"
+            echo "bumped=false" >> "$GITHUB_OUTPUT"
+          fi
+          TAG="v$(node -p "require('./package.json').version")"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Push and start the build
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+          BUMPED: ${{ steps.tag.outputs.bumped }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [ "$BUMPED" = "true" ]; then
+            git push --atomic origin HEAD:master "refs/tags/$TAG"
+          else
+            git push origin "refs/tags/$TAG"
+          fi
+          # Pushes made with GITHUB_TOKEN do not trigger other workflows, but
+          # workflow_dispatch is the exception. Dispatching at the tag makes
+          # github.ref the tag, so the `release` environment policy (v* tags
+          # only) passes and build.yml signs and publishes.
+          gh workflow run build.yml --ref "$TAG"
