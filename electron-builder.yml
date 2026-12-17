@@ -13,11 +13,15 @@ files:
   - '!e2e/**'
   - '!playwright-report/**'
   - '!test-results/**'
+  - '!scripts/**'
+  - '!packaging/**'
 asarUnpack:
   - node_modules/pyright/**
 npmRebuild: false
 publish: null
 mac:
+  artifactName: second-look-${version}-${arch}.dmg
+  minimumSystemVersion: '12.0'
   target:
     - target: dmg
       arch: universal
