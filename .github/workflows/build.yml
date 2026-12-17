@@ -14,6 +14,9 @@ jobs:
   build:
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
+    # Only the macOS tag build gets the `release` environment, which holds the
+    # signing secrets and only admits v* tags. Every other run has none.
+    environment: ${{ matrix.name == 'macOS' && startsWith(github.ref, 'refs/tags/v') && 'release' || '' }}
     strategy:
       fail-fast: false
       matrix:
@@ -24,6 +27,9 @@ jobs:
           - name: Linux
             os: ubuntu-latest
             script: dist:linux
+          - name: macOS
+            os: macos-latest
+            script: dist:mac
     steps:
       - uses: actions/checkout@v4
 
@@ -34,11 +40,44 @@ jobs:
 
       - run: npm ci
 
+      - name: Check tag matches package.json version
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          TAG: ${{ github.ref_name }}
+        run: node scripts/release/version.mjs check "$TAG"
+
       - run: npm test
+
+      - name: Lint cask template
+        if: matrix.name == 'macOS'
+        run: |
+          mkdir -p "$RUNNER_TEMP/Casks"
+          node scripts/release/renderCask.mjs 0.0.0 "$(printf '%064d' 0)" > "$RUNNER_TEMP/Casks/second-look.rb"
+          brew style "$RUNNER_TEMP/Casks/second-look.rb"
 
       # `build` (run by dist:*) also typechecks. Never publish from CI here;
       # releases are attached by the job below.
-      - run: npm run ${{ matrix.script }} -- --publish never
+      - name: Build (${{ matrix.name }})
+        if: matrix.name != 'macOS'
+        run: npm run ${{ matrix.script }} -- --publish never
+
+      # Signed and notarized: macOS on v* tags only (secrets come from the
+      # `release` environment).
+      - name: Build macOS (signed, notarized)
+        if: matrix.name == 'macOS' && startsWith(github.ref, 'refs/tags/v')
+        env:
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: npm run dist:mac -- --publish never
+
+      - name: Build macOS (unsigned)
+        if: matrix.name == 'macOS' && !startsWith(github.ref, 'refs/tags/v')
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: false
+        run: npm run dist:mac -- -c.mac.identity=null -c.mac.notarize=false --publish never
 
       - uses: actions/upload-artifact@v4
         with:
@@ -48,6 +87,7 @@ jobs:
             release/*.exe
             release/*.AppImage
             release/*.deb
+            release/*.dmg
 
   release:
     name: Attach to GitHub Release
@@ -66,7 +106,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" dist/* \
-            --repo "$GITHUB_REPOSITORY" \
-            --title "$GITHUB_REF_NAME" \
-            --generate-notes
+          args=(--repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes)
+          # A tag containing `-` (e.g. v0.8.0-rc.1) is a prerelease.
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then
+            args+=(--prerelease)
+          fi
+          gh release create "$GITHUB_REF_NAME" dist/* "${args[@]}"
