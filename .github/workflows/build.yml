@@ -122,6 +122,8 @@ jobs:
     runs-on: macos-latest
     permissions:
       contents: read
+    outputs:
+      sha256: ${{ steps.verify.outputs.sha256 }}
     steps:
       - name: Download DMG
         env:
@@ -139,9 +141,12 @@ jobs:
           fi
 
       - name: Verify notarization and signature
+        id: verify
         run: |
           set -euo pipefail
           dmg=$(find "$RUNNER_TEMP/dl" -maxdepth 1 -name '*.dmg')
+          # update-cask must hash the very same bytes.
+          echo "sha256=$(shasum -a 256 "$dmg" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
           mnt="$RUNNER_TEMP/dmg"
           mkdir -p "$mnt"
           xcrun stapler validate "$dmg"
@@ -188,11 +193,16 @@ jobs:
       - name: Write cask and push to tap
         env:
           HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          VERIFIED_SHA: ${{ needs.verify-dmg.outputs.sha256 }}
         run: |
           set -euo pipefail
           VERSION="${GITHUB_REF_NAME#v}"
           dmg=$(find "$RUNNER_TEMP/dl" -maxdepth 1 -name '*.dmg')
           SHA=$(sha256sum "$dmg" | cut -d' ' -f1)
+          if [ -z "$VERIFIED_SHA" ] || [ "$SHA" != "$VERIFIED_SHA" ]; then
+            echo "sha256 mismatch: verified DMG is '$VERIFIED_SHA', downloaded is '$SHA'" >&2
+            exit 1
+          fi
           git clone --depth 1 "https://x-access-token:${HOMEBREW_TAP_TOKEN}@github.com/brucevanhorn2/homebrew-tap.git" "$RUNNER_TEMP/tap"
           mkdir -p "$RUNNER_TEMP/tap/Casks"
           node scripts/release/renderCask.mjs "$VERSION" "$SHA" > "$RUNNER_TEMP/tap/Casks/second-look.rb"
@@ -237,12 +247,11 @@ jobs:
           open -a "Second Look"
           sleep 10
           pgrep -f "Second Look.app/Contents/MacOS"
-          osascript -e 'quit app "Second Look"'
+          osascript -e 'quit app "Second Look"' || true
           sleep 3
           if pgrep -f "Second Look.app/Contents/MacOS" >/dev/null; then
             pkill -f "Second Look.app/Contents/MacOS" || true
           fi
 
       - name: Uninstall
-        if: always()
-        run: brew uninstall --zap --cask brucevanhorn2/tap/second-look || true
+        run: brew uninstall --zap --cask brucevanhorn2/tap/second-look
