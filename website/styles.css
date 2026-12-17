@@ -59,6 +59,18 @@ body {
   background: var(--accent-hover);
 }
 
+.install {
+  margin: 20px 0 0;
+}
+
+.install code {
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 8px 14px;
+  user-select: all;
+}
+
 main {
   max-width: 960px;
   margin: 0 auto;

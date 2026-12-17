@@ -9,6 +9,25 @@ Built to replace reaching for a full IDE just to read a rendered markdown file,
 preview an image or PDF, or eyeball what changed on a branch. Second Look only
 ever *views* — it never edits your files.
 
+## Install
+
+On macOS (12 Monterey or later), with [Homebrew](https://brew.sh):
+
+```bash
+brew install --cask brucevanhorn2/tap/second-look
+```
+
+Or tap once and install by name:
+
+```bash
+brew tap brucevanhorn2/tap
+brew install --cask second-look
+```
+
+On other platforms (Windows `.exe`, Linux `.AppImage` / `.deb`) and for a manual
+macOS `.dmg`, download from the
+[latest GitHub Release](https://github.com/brucevanhorn2/second-look/releases/latest).
+
 ## Features
 
 ### Markdown viewing
@@ -103,7 +122,36 @@ npm run dist:linux     # build a Linux AppImage
 npm run dist:win       # build a Windows .exe
 ```
 
-### Releasing (macOS)
+## Releasing
+
+Releases are cut from `master`. Either use the button:
+
+1. Go to **Actions → Release → Run workflow** (on `master`).
+2. Choose `bump`: `patch` (default), `minor`, or `major`. Choose `current` to
+   tag the version already in `package.json` (use this for the first release,
+   v0.7.0).
+
+or tag by hand: `npm version <bump> && git push --follow-tags`.
+
+Pushing a `v*` tag makes CI (`build.yml`):
+
+1. Fails early if the tag does not match the `package.json` version.
+2. Builds Windows, Linux and a universal macOS DMG
+   (`second-look-<version>-universal.dmg`). The DMG is signed and notarized
+   on tags only; other builds are unsigned.
+3. Creates the GitHub Release with the `.exe`, `.AppImage`, `.deb` and `.dmg`.
+   A tag containing `-` (for example `v0.8.0-rc.1`) is marked a prerelease and
+   stops here.
+4. For normal releases: verifies the DMG (stapler, codesign, Gatekeeper),
+   updates `Casks/second-look.rb` in `brucevanhorn2/homebrew-tap`, and
+   smoke-tests `brew install`, launch and uninstall.
+
+One-time owner setup: create a `release` environment in the repository
+settings, limited to `v*` tags, holding the secrets `CSC_LINK`,
+`CSC_KEY_PASSWORD`, `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD`,
+`APPLE_TEAM_ID` and `HOMEBREW_TAP_TOKEN`. They are not stored at repo level.
+
+### Building locally
 
 Release DMGs are universal (Intel + Apple Silicon), signed with a Developer ID
 Application certificate, and notarized by Apple so Gatekeeper opens them without
