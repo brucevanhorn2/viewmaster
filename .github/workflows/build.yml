@@ -112,3 +112,137 @@ jobs:
             args+=(--prerelease)
           fi
           gh release create "$GITHUB_REF_NAME" dist/* "${args[@]}"
+
+  # Gates the tap write: a bad (unsigned/un-notarized) DMG must never reach
+  # the cask. Skipped for prereleases (tag contains `-`).
+  verify-dmg:
+    name: Verify notarized DMG
+    if: startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')
+    needs: release
+    runs-on: macos-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Download DMG
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          VERSION="${GITHUB_REF_NAME#v}"
+          mkdir -p "$RUNNER_TEMP/dl"
+          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            -p "second-look-${VERSION}-universal.dmg" --dir "$RUNNER_TEMP/dl"
+          count=$(find "$RUNNER_TEMP/dl" -maxdepth 1 -name '*.dmg' | wc -l)
+          if [ "$count" -ne 1 ]; then
+            echo "expected exactly one .dmg, found $count" >&2
+            exit 1
+          fi
+
+      - name: Verify notarization and signature
+        run: |
+          set -euo pipefail
+          dmg=$(find "$RUNNER_TEMP/dl" -maxdepth 1 -name '*.dmg')
+          mnt="$RUNNER_TEMP/dmg"
+          mkdir -p "$mnt"
+          xcrun stapler validate "$dmg"
+          hdiutil attach -nobrowse -readonly -mountpoint "$mnt" "$dmg"
+          trap 'hdiutil detach "$mnt" -force || true' EXIT
+          app="$mnt/Second Look.app"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          # spctl reports on stderr.
+          out=$(spctl -a -vv -t exec "$app" 2>&1) || { echo "$out"; exit 1; }
+          echo "$out"
+          grep -q 'source=Notarized Developer ID' <<<"$out"
+
+  # Idempotent: re-running for a version already in the tap is a no-op.
+  update-cask:
+    name: Update Homebrew cask
+    if: startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')
+    needs: verify-dmg
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Download DMG
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          VERSION="${GITHUB_REF_NAME#v}"
+          mkdir -p "$RUNNER_TEMP/dl"
+          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            -p "second-look-${VERSION}-universal.dmg" --dir "$RUNNER_TEMP/dl"
+          count=$(find "$RUNNER_TEMP/dl" -maxdepth 1 -name '*.dmg' | wc -l)
+          if [ "$count" -ne 1 ]; then
+            echo "expected exactly one .dmg, found $count" >&2
+            exit 1
+          fi
+
+      - name: Write cask and push to tap
+        env:
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          set -euo pipefail
+          VERSION="${GITHUB_REF_NAME#v}"
+          dmg=$(find "$RUNNER_TEMP/dl" -maxdepth 1 -name '*.dmg')
+          SHA=$(sha256sum "$dmg" | cut -d' ' -f1)
+          git clone --depth 1 "https://x-access-token:${HOMEBREW_TAP_TOKEN}@github.com/brucevanhorn2/homebrew-tap.git" "$RUNNER_TEMP/tap"
+          mkdir -p "$RUNNER_TEMP/tap/Casks"
+          node scripts/release/renderCask.mjs "$VERSION" "$SHA" > "$RUNNER_TEMP/tap/Casks/second-look.rb"
+          cd "$RUNNER_TEMP/tap"
+          if git ls-files --error-unmatch Casks/second-look.rb >/dev/null 2>&1 \
+            && git diff --quiet -- Casks/second-look.rb; then
+            echo "cask already up to date"
+            exit 0
+          fi
+          # Only this path is ever staged; the tap also holds other casks.
+          git add -- Casks/second-look.rb
+          git -c user.name="github-actions[bot]" \
+              -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+              commit -m "Brew cask update for second-look version ${GITHUB_REF_NAME}"
+          git push origin HEAD
+
+  # A failed smoke test does not roll back the tap (spec decision); it just
+  # fails the run so the owner can fix forward.
+  smoke-test:
+    name: Smoke-test Homebrew install
+    if: startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')
+    needs: update-cask
+    runs-on: macos-latest
+    steps:
+      - name: Tap and audit
+        run: |
+          set -euo pipefail
+          brew tap brucevanhorn2/tap
+          brew audit --cask --strict --online brucevanhorn2/tap/second-look
+
+      - name: Install
+        run: |
+          set -euo pipefail
+          brew install --cask brucevanhorn2/tap/second-look
+          out=$(spctl -a -vv -t exec "/Applications/Second Look.app" 2>&1) || { echo "$out"; exit 1; }
+          echo "$out"
+          grep -q 'Notarized Developer ID' <<<"$out"
+
+      - name: Launch
+        run: |
+          set -euo pipefail
+          open -a "Second Look"
+          sleep 10
+          pgrep -f "Second Look.app/Contents/MacOS"
+          osascript -e 'quit app "Second Look"'
+          sleep 3
+          if pgrep -f "Second Look.app/Contents/MacOS" >/dev/null; then
+            pkill -f "Second Look.app/Contents/MacOS" || true
+          fi
+
+      - name: Uninstall
+        if: always()
+        run: brew uninstall --zap --cask brucevanhorn2/tap/second-look || true
