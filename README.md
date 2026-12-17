@@ -151,10 +151,72 @@ Pushing a `v*` tag makes CI (`build.yml`):
    updates `Casks/second-look.rb` in `brucevanhorn2/homebrew-tap`, and
    smoke-tests `brew install`, launch and uninstall.
 
-One-time owner setup: create a `release` environment in the repository
-settings, limited to `v*` tags, holding the secrets `CSC_LINK`,
-`CSC_KEY_PASSWORD`, `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD`,
-`APPLE_TEAM_ID` and `HOMEBREW_TAP_TOKEN`. They are not stored at repo level.
+To confirm a release worked: the **Actions** tab shows the Build run for the tag
+with every job green, the GitHub Release lists four files, and
+`brucevanhorn2/homebrew-tap` has a "Brew cask update for second-look version
+vX.Y.Z" commit. Then, on a Mac, `brew update && brew upgrade --cask second-look`
+(or a fresh `brew install`).
+
+### If a release fails
+
+- **Before the Release is created** (tag mismatch, signing, notarization):
+  nothing was published. Fix the problem on `master`, delete the tag
+  (`git push --delete origin vX.Y.Z && git tag -d vX.Y.Z`), and release again.
+- **After the Release, before the tap update** (`verify-dmg` failed): the tap is
+  untouched. Delete the GitHub Release and the tag
+  (`gh release delete vX.Y.Z --cleanup-tag`), fix, and release again.
+- **`update-cask` failed** (usually an expired or wrong `HOMEBREW_TAP_TOKEN`):
+  fix the secret, then **Re-run failed jobs** on that Build run. Re-running is
+  safe: an unchanged cask makes no commit.
+- **`smoke-test` failed:** the tap already points at the new version. Fix
+  forward with a new patch release, or revert the tap commit by hand.
+- **The button pushed the tag but no Build started:** run **Actions → Build →
+  Run workflow** and pick the tag.
+
+### Credentials (one-time setup, and renewal)
+
+All release secrets live in the `release` **environment** (Settings →
+Environments), which only `v*` tags can use. PR and branch builds can't read
+them. None are stored at repo level. Set or replace one with:
+
+```bash
+gh secret set NAME --env release --repo brucevanhorn2/second-look
+# for the certificate, pipe the file in base64-encoded:
+base64 -w0 devid.p12 | gh secret set CSC_LINK --env release --repo brucevanhorn2/second-look
+```
+
+| Secret | What it is | Expires / renew |
+|---|---|---|
+| `CSC_LINK` | Base64 of the Developer ID Application `.p12` (private key + certificate + Apple's `DeveloperIDG2CA` intermediate) | The certificate is valid for 5 years. Make a new one as below |
+| `CSC_KEY_PASSWORD` | The `.p12` export password | Changes with a new `.p12` |
+| `APPLE_ID` | Apple ID email for the developer account | — |
+| `APPLE_APP_SPECIFIC_PASSWORD` | From account.apple.com → Sign-In and Security → App-Specific Passwords | Revoked if you change your Apple ID password |
+| `APPLE_TEAM_ID` | 10-character Team ID (developer.apple.com → Membership details) | — |
+| `HOMEBREW_TAP_TOKEN` | Fine-grained PAT: only `brucevanhorn2/homebrew-tap`, **Contents: Read and write** | Whatever expiry you chose. When it lapses, `update-cask` fails |
+
+Keep the originals (the `.p12`, its password, the token) in a password manager.
+GitHub secrets can't be read back.
+
+**Making the Developer ID certificate** (works on Linux, no Mac needed; only
+the Apple Developer account holder can do it):
+
+```bash
+openssl genrsa -out devid.key 2048
+openssl req -new -key devid.key -out devid.csr \
+  -subj "/emailAddress=YOUR_APPLE_ID/CN=Your Name/C=US"
+# developer.apple.com → Certificates → + → Developer ID Application (G2 Sub-CA)
+# → upload devid.csr → download developerID_application.cer
+curl -fsSLO https://www.apple.com/certificateauthority/DeveloperIDG2CA.cer
+openssl x509 -inform DER -in developerID_application.cer -out devid.pem
+openssl x509 -inform DER -in DeveloperIDG2CA.cer -out g2ca.pem
+openssl pkcs12 -export -legacy -inkey devid.key -in devid.pem -certfile g2ca.pem \
+  -name "Developer ID Application" -out devid.p12
+```
+
+`-legacy` is needed because the macOS keychain can't import OpenSSL 3's default
+`.p12` encryption. When replacing a certificate, let the old one expire rather
+than revoking it. Revoking can make Gatekeeper refuse older downloads signed with
+it. Only revoke if the private key leaked.
 
 ### Building locally
 
